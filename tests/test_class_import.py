@@ -90,7 +90,7 @@ def test_fake_uses_real_when_ignored() -> None:
 
 
 def test_ignore_honors_datetime_now_and_utcnow() -> None:
-    """Regression for https://github.com/spulec/freezegun/issues/331
+    """Regression for issue #331.
 
     Libraries like botocore call ``datetime.datetime.utcnow()`` via
     ``import datetime``. Ignore must apply to FakeDatetime.now / utcnow,
@@ -139,10 +139,10 @@ def test_import_datetime_module_is_frozen_without_ignore() -> None:
 
 
 def test_ignore_honors_fromtimestamp_and_timestamp() -> None:
-    """Parity with https://github.com/spulec/freezegun/pull/391
+    """Ignored callers should use real local timezone conversion.
 
-    Under a large tz_offset (unlikely to match the host TZ), ignored callers
-    should use real local timezone conversion rather than freezegun's fake offset.
+    Under a large tz_offset (unlikely to match the host TZ), non-ignored
+    ``fromtimestamp`` / ``timestamp`` still apply freezegun's fake offset.
     """
     from . import import_datetime_module
 

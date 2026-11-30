@@ -389,7 +389,7 @@ class FakeDatetime(real_datetime, FakeDate, metaclass=FakeDatetimeMeta):
     @classmethod
     def fromtimestamp(cls, t: float, tz: Optional[datetime.tzinfo]=None) -> "FakeDatetime":
         # When ignored / after stop(), use real local timezone — not freezegun's tz_offset
-        # (parity with https://github.com/spulec/freezegun/pull/391; avoids IndexError on empty tz_offsets).
+        # (avoids IndexError on empty tz_offsets after stop).
         if _should_use_real_time():
             result = real_datetime.fromtimestamp(t, tz=tz)
             return datetime_to_fakedatetime(result)
@@ -412,7 +412,6 @@ class FakeDatetime(real_datetime, FakeDate, metaclass=FakeDatetimeMeta):
 
     @classmethod
     def now(cls, tz: Optional[datetime.tzinfo] = None) -> "FakeDatetime":
-        # Honor ignore list (e.g. botocore SigV4). See https://github.com/spulec/freezegun/issues/331
         if _should_use_real_time():
             result = real_datetime.now(tz=tz)
             return datetime_to_fakedatetime(result)
@@ -440,7 +439,6 @@ class FakeDatetime(real_datetime, FakeDate, metaclass=FakeDatetimeMeta):
 
     @classmethod
     def utcnow(cls) -> "FakeDatetime":
-        # Honor ignore list (e.g. botocore SigV4). See https://github.com/spulec/freezegun/issues/331
         if _should_use_real_time():
             result = real_datetime.now(datetime.timezone.utc).replace(tzinfo=None)
             return datetime_to_fakedatetime(result)
