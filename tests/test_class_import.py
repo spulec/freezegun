@@ -89,6 +89,55 @@ def test_fake_uses_real_when_ignored() -> None:
     assert real_time_before <= real_time <= real_time_after
 
 
+def test_ignore_honors_datetime_now_and_utcnow() -> None:
+    """Regression for https://github.com/spulec/freezegun/issues/331
+
+    Libraries like botocore call ``datetime.datetime.utcnow()`` via
+    ``import datetime``. Ignore must apply to FakeDatetime.now / utcnow,
+    not only to time.* fakes or rewritten ``from datetime import …`` aliases.
+    """
+    from . import import_datetime_module
+
+    frozen = datetime.datetime(2012, 1, 14)
+    before = datetime.datetime.now()
+    before_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    before_date = datetime.date.today()
+
+    with freeze_time(frozen, ignore=['tests.import_datetime_module']):
+        ignored_now = import_datetime_module.get_now()
+        ignored_utcnow = import_datetime_module.get_utcnow()
+        ignored_today = import_datetime_module.get_today()
+        ignored_datetime_today = import_datetime_module.get_datetime_today()
+
+        assert datetime.datetime.now() == frozen
+        assert datetime.datetime.utcnow() == frozen
+        assert datetime.date.today() == frozen.date()
+
+        assert ignored_now != frozen
+        assert ignored_utcnow != frozen
+        assert ignored_today != frozen.date()
+        assert ignored_datetime_today != frozen
+
+    after = datetime.datetime.now()
+    after_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    after_date = datetime.date.today()
+    assert before <= ignored_now <= after
+    assert before_utc <= ignored_utcnow <= after_utc
+    assert before_date <= ignored_today <= after_date
+    assert before <= ignored_datetime_today <= after
+
+
+def test_import_datetime_module_is_frozen_without_ignore() -> None:
+    from . import import_datetime_module
+
+    frozen = datetime.datetime(2012, 1, 14)
+    with freeze_time(frozen):
+        assert import_datetime_module.get_now() == frozen
+        assert import_datetime_module.get_utcnow() == frozen
+        assert import_datetime_module.get_today() == frozen.date()
+        assert import_datetime_module.get_datetime_today() == frozen
+
+
 def test_can_ignore_email_module() -> None:
     from email.utils import formatdate
     with freeze_time('2012-01-14'):
