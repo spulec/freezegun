@@ -388,6 +388,11 @@ class FakeDatetime(real_datetime, FakeDate, metaclass=FakeDatetimeMeta):
 
     @classmethod
     def fromtimestamp(cls, t: float, tz: Optional[datetime.tzinfo]=None) -> "FakeDatetime":
+        # When ignored / after stop(), use real local timezone — not freezegun's tz_offset
+        # (parity with https://github.com/spulec/freezegun/pull/391; avoids IndexError on empty tz_offsets).
+        if _should_use_real_time():
+            result = real_datetime.fromtimestamp(t, tz=tz)
+            return datetime_to_fakedatetime(result)
         if tz is None:
             tz = dateutil.tz.tzoffset("freezegun", cls._tz_offset())
             result = real_datetime.fromtimestamp(t, tz=tz).replace(tzinfo=None)
@@ -397,7 +402,12 @@ class FakeDatetime(real_datetime, FakeDate, metaclass=FakeDatetimeMeta):
 
     def timestamp(self) -> float:
         if self.tzinfo is None:
-            return (self - _EPOCH - self._tz_offset()).total_seconds()  # type: ignore
+            if _should_use_real_time():
+                # Naive datetime outside freeze / from ignored caller: use real local offset.
+                tz_offset = tzlocal().utcoffset(self)
+            else:
+                tz_offset = self._tz_offset()
+            return (self - _EPOCH - tz_offset).total_seconds()  # type: ignore
         return (self - _EPOCHTZ).total_seconds()  # type: ignore
 
     @classmethod

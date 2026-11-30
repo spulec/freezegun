@@ -3,8 +3,9 @@ Freezegun Changelog
 
 Unreleased
 ----------
- * Honor the ignore list in ``FakeDatetime.now`` / ``utcnow`` and ``FakeDate.today``
-   (fixes #331: botocore / ``import datetime`` style callers)
+ * Honor the ignore list in ``FakeDatetime.now`` / ``utcnow``, ``FakeDate.today``,
+   ``fromtimestamp``, and ``timestamp`` (fixes #331: botocore / ``import datetime``
+   style callers; aligns with the approach in #391)
 
 1.5.5
 -----

@@ -138,6 +138,42 @@ def test_import_datetime_module_is_frozen_without_ignore() -> None:
         assert import_datetime_module.get_datetime_today() == frozen
 
 
+def test_ignore_honors_fromtimestamp_and_timestamp() -> None:
+    """Parity with https://github.com/spulec/freezegun/pull/391
+
+    Under a large tz_offset (unlikely to match the host TZ), ignored callers
+    should use real local timezone conversion rather than freezegun's fake offset.
+    """
+    from . import import_datetime_module
+
+    epoch = 1_579_602_312.0  # fixed instant for stable assertions
+    real_from_ts = datetime.datetime.fromtimestamp(epoch)
+    # +14h is outside normal civil offsets for most hosts, so frozen != real reliably
+    tz_offset_hours = 14
+
+    with freeze_time('2012-01-14', tz_offset=tz_offset_hours, ignore=['tests.import_datetime_module']):
+        ignored_from_ts = import_datetime_module.get_fromtimestamp(epoch)
+        frozen_from_ts = datetime.datetime.fromtimestamp(epoch)
+
+        assert ignored_from_ts == real_from_ts
+        assert frozen_from_ts != real_from_ts
+
+        # .timestamp() from an ignored caller should round-trip with real local offset
+        ignored_ts = import_datetime_module.get_timestamp(ignored_from_ts)
+        assert abs(ignored_ts - epoch) < 1e-6
+
+
+def test_fromtimestamp_uses_freezegun_offset_without_ignore() -> None:
+    from . import import_datetime_module
+
+    epoch = 1_579_602_312.0
+    real_from_ts = datetime.datetime.fromtimestamp(epoch)
+
+    with freeze_time('2012-01-14', tz_offset=14):
+        assert import_datetime_module.get_fromtimestamp(epoch) != real_from_ts
+        assert datetime.datetime.fromtimestamp(epoch) != real_from_ts
+
+
 def test_can_ignore_email_module() -> None:
     from email.utils import formatdate
     with freeze_time('2012-01-14'):
