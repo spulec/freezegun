@@ -89,6 +89,91 @@ def test_fake_uses_real_when_ignored() -> None:
     assert real_time_before <= real_time <= real_time_after
 
 
+def test_ignore_honors_datetime_now_and_utcnow() -> None:
+    """Regression for issue #331.
+
+    Libraries like botocore call ``datetime.datetime.utcnow()`` via
+    ``import datetime``. Ignore must apply to FakeDatetime.now / utcnow,
+    not only to time.* fakes or rewritten ``from datetime import …`` aliases.
+    """
+    from . import import_datetime_module
+
+    frozen = datetime.datetime(2012, 1, 14)
+    before = datetime.datetime.now()
+    before_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    before_date = datetime.date.today()
+
+    with freeze_time(frozen, ignore=['tests.import_datetime_module']):
+        ignored_now = import_datetime_module.get_now()
+        ignored_utcnow = import_datetime_module.get_utcnow()
+        ignored_today = import_datetime_module.get_today()
+        ignored_datetime_today = import_datetime_module.get_datetime_today()
+
+        assert datetime.datetime.now() == frozen
+        assert datetime.datetime.utcnow() == frozen
+        assert datetime.date.today() == frozen.date()
+
+        assert ignored_now != frozen
+        assert ignored_utcnow != frozen
+        assert ignored_today != frozen.date()
+        assert ignored_datetime_today != frozen
+
+    after = datetime.datetime.now()
+    after_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    after_date = datetime.date.today()
+    assert before <= ignored_now <= after
+    assert before_utc <= ignored_utcnow <= after_utc
+    assert before_date <= ignored_today <= after_date
+    assert before <= ignored_datetime_today <= after
+
+
+def test_import_datetime_module_is_frozen_without_ignore() -> None:
+    from . import import_datetime_module
+
+    frozen = datetime.datetime(2012, 1, 14)
+    with freeze_time(frozen):
+        assert import_datetime_module.get_now() == frozen
+        assert import_datetime_module.get_utcnow() == frozen
+        assert import_datetime_module.get_today() == frozen.date()
+        assert import_datetime_module.get_datetime_today() == frozen
+
+
+def test_ignore_honors_fromtimestamp_and_timestamp() -> None:
+    """Ignored callers should use real local timezone conversion.
+
+    Under a large tz_offset (unlikely to match the host TZ), non-ignored
+    ``fromtimestamp`` / ``timestamp`` still apply freezegun's fake offset.
+    """
+    from . import import_datetime_module
+
+    epoch = 1_579_602_312.0  # fixed instant for stable assertions
+    real_from_ts = datetime.datetime.fromtimestamp(epoch)
+    # +14h is outside normal civil offsets for most hosts, so frozen != real reliably
+    tz_offset_hours = 14
+
+    with freeze_time('2012-01-14', tz_offset=tz_offset_hours, ignore=['tests.import_datetime_module']):
+        ignored_from_ts = import_datetime_module.get_fromtimestamp(epoch)
+        frozen_from_ts = datetime.datetime.fromtimestamp(epoch)
+
+        assert ignored_from_ts == real_from_ts
+        assert frozen_from_ts != real_from_ts
+
+        # .timestamp() from an ignored caller should round-trip with real local offset
+        ignored_ts = import_datetime_module.get_timestamp(ignored_from_ts)
+        assert abs(ignored_ts - epoch) < 1e-6
+
+
+def test_fromtimestamp_uses_freezegun_offset_without_ignore() -> None:
+    from . import import_datetime_module
+
+    epoch = 1_579_602_312.0
+    real_from_ts = datetime.datetime.fromtimestamp(epoch)
+
+    with freeze_time('2012-01-14', tz_offset=14):
+        assert import_datetime_module.get_fromtimestamp(epoch) != real_from_ts
+        assert datetime.datetime.fromtimestamp(epoch) != real_from_ts
+
+
 def test_can_ignore_email_module() -> None:
     from email.utils import formatdate
     with freeze_time('2012-01-14'):
