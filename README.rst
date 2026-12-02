@@ -305,6 +305,12 @@ On Debian systems:
 
     $ sudo apt-get install python-freezegun
 
+On openSUSE systems:
+
+.. code-block:: bash
+
+    $ sudo zypper install python3-freezegun
+
 
 Ignore packages
 ---------------
