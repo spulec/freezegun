@@ -204,7 +204,10 @@ def fake_localtime(t: Optional[float]=None) -> time.struct_time:
     if _should_use_real_time():
         return real_localtime()
     shifted_time = get_current_time() - datetime.timedelta(seconds=time.timezone)
-    return shifted_time.timetuple()
+    # timetuple() omits the timezone fields carried by time.localtime().
+    return time.struct_time(
+        shifted_time.timetuple(), {"tm_zone": time.tzname[0], "tm_gmtoff": -time.timezone}
+    )
 
 
 def fake_gmtime(t: Optional[float]=None) -> time.struct_time:
