@@ -16,7 +16,7 @@ import types
 import numbers
 import inspect
 from typing import TYPE_CHECKING, overload
-from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional, Set, Type, TypeVar, Tuple, Union
+from typing import Any, AsyncGenerator, Awaitable, Callable, Dict, Generator, Generic, Iterator, List, Optional, Set, Type, TypeVar, Tuple, Union, cast
 
 from dateutil import parser
 from dateutil.tz import tzlocal
@@ -73,6 +73,33 @@ freeze_factories: List[Union["StepTickTimeFactory", "TickingDateTimeFactory", "F
 tz_offsets: List[datetime.timedelta] = []
 ignore_lists: List[Tuple[str, ...]] = []
 tick_flags: List[bool] = []
+_real_asyncio_flags: List[bool] = []
+_real_asyncio_patch: Optional[Tuple[Any, Any]] = None
+_active_freezer: Optional["_freeze_time"] = None
+
+
+def _enable_real_asyncio() -> None:
+    global _real_asyncio_patch
+    if _real_asyncio_patch is not None:
+        return
+    # To avoid breaking `asyncio.sleep()`, let asyncio event loops see real
+    # monotonic time even though `time.monotonic()` is frozen.
+    try:
+        EventLoopClass: Any = type(asyncio.get_running_loop())
+    except RuntimeError:
+        event_loop = asyncio.new_event_loop()
+        event_loop.close()
+        EventLoopClass = type(event_loop)
+    _real_asyncio_patch = (EventLoopClass, EventLoopClass.time)
+    EventLoopClass.time = lambda self: real_monotonic()
+
+
+def _disable_real_asyncio() -> None:
+    global _real_asyncio_patch
+    if _real_asyncio_patch is not None:
+        EventLoopClass, orig_time = _real_asyncio_patch
+        EventLoopClass.time = orig_time
+        _real_asyncio_patch = None
 
 try:
     # noinspection PyUnresolvedReferences
@@ -628,6 +655,8 @@ class _freeze_time:
         self.auto_tick_seconds = auto_tick_seconds
         self.undo_changes: List[Tuple[types.ModuleType, str, Any]] = []
         self.modules_at_start: Set[str] = set()
+        self._started_factories: List[Union[StepTickTimeFactory, TickingDateTimeFactory, FrozenDateTimeFactory]] = []
+        self._context_factories: List[Union[StepTickTimeFactory, TickingDateTimeFactory, FrozenDateTimeFactory]] = []
         self.as_arg = as_arg
         self.as_kwarg = as_kwarg
         self.real_asyncio = real_asyncio
@@ -652,6 +681,8 @@ class _freeze_time:
             return self.decorate_class(func)
         elif inspect.iscoroutinefunction(func):
             return self.decorate_coroutine(func)
+        elif inspect.isasyncgenfunction(func):
+            return self.decorate_async_generator_function(func)  # type: ignore
         elif inspect.isgeneratorfunction(func):
             return self.decorate_generator_function(func) # type: ignore
         return self.decorate_callable(func)  # type: ignore
@@ -735,12 +766,20 @@ class _freeze_time:
         return klass
 
     def __enter__(self) -> Union[StepTickTimeFactory, TickingDateTimeFactory, FrozenDateTimeFactory]:
-        return self.start()
+        factory = self._start_factory()
+        self._context_factories.append(factory)
+        return factory
 
     def __exit__(self, *args: Any) -> None:
-        self.stop()
+        self._stop_factory(self._context_factories.pop())
 
     def start(self) -> Union[StepTickTimeFactory, TickingDateTimeFactory, FrozenDateTimeFactory]:
+        factory = self._start_factory()
+        self._started_factories.append(factory)
+        return factory
+
+    def _start_factory(self) -> Union[StepTickTimeFactory, TickingDateTimeFactory, FrozenDateTimeFactory]:
+        global _active_freezer
 
         if self.auto_tick_seconds:
             freeze_factory: Union[StepTickTimeFactory, TickingDateTimeFactory, FrozenDateTimeFactory] = StepTickTimeFactory(self.time_to_freeze, self.auto_tick_seconds)
@@ -754,9 +793,15 @@ class _freeze_time:
         tz_offsets.append(self.tz_offset)
         ignore_lists.append(self.ignore)
         tick_flags.append(self.tick)
+        _real_asyncio_flags.append(bool(self.real_asyncio))
+
+        if self.real_asyncio:
+            _enable_real_asyncio()
 
         if is_already_started:
             return freeze_factory
+
+        _active_freezer = self
 
         # Change the modules
         datetime.datetime = FakeDatetime  # type: ignore[misc]
@@ -831,55 +876,53 @@ class _freeze_time:
                         setattr(module, attribute_name, fake)
                         add_change((module, attribute_name, attribute_value))
 
-        if self.real_asyncio:
-            # To avoid breaking `asyncio.sleep()`, let asyncio event loops see real
-            # monotonic time even though we've just frozen `time.monotonic()` which
-            # is normally used there. If we didn't do this, `await asyncio.sleep()`
-            # would be hanging forever breaking many tests that use `freeze_time`.
-            #
-            # Note that we cannot statically tell the class of asyncio event loops
-            # because it is not officially documented and can actually be changed
-            # at run time using `asyncio.set_event_loop_policy`. That's why we check
-            # the type by creating a loop here and destroying it immediately.
-            event_loop = asyncio.new_event_loop()
-            event_loop.close()
-            EventLoopClass = type(event_loop)
-            add_change((EventLoopClass, "time", EventLoopClass.time))  # type: ignore
-            EventLoopClass.time = lambda self: real_monotonic()  # type: ignore[method-assign]
-
         return freeze_factory
 
     def stop(self) -> None:
-        freeze_factories.pop()
-        ignore_lists.pop()
-        tick_flags.pop()
-        tz_offsets.pop()
+        self._stop_factory(self._started_factories.pop())
+
+    def _stop_factory(
+        self,
+        factory: Union[StepTickTimeFactory, TickingDateTimeFactory, FrozenDateTimeFactory],
+    ) -> None:
+        global _active_freezer
+        index = len(freeze_factories) - 1 - freeze_factories[::-1].index(factory)
+        freeze_factories.pop(index)
+        ignore_lists.pop(index)
+        tick_flags.pop(index)
+        tz_offsets.pop(index)
+        _real_asyncio_flags.pop(index)
+
+        if not any(_real_asyncio_flags):
+            _disable_real_asyncio()
 
         if not freeze_factories:
+            active = _active_freezer or self
+            _active_freezer = None
             datetime.datetime = real_datetime  # type: ignore[misc]
             datetime.date = real_date  # type: ignore[misc]
             copyreg.dispatch_table.pop(real_datetime)
             copyreg.dispatch_table.pop(real_date)
-            for module_or_object, attribute, original_value in self.undo_changes:
+            for module_or_object, attribute, original_value in active.undo_changes:
                 setattr(module_or_object, attribute, original_value)
-            self.undo_changes = []
+            active.undo_changes = []
 
             # Restore modules loaded after start()
-            modules_to_restore = set(sys.modules.keys()) - self.modules_at_start
-            self.modules_at_start = set()
+            modules_to_restore = set(sys.modules.keys()) - active.modules_at_start
+            active.modules_at_start = set()
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore')
                 for mod_name in modules_to_restore:
                     module = sys.modules.get(mod_name, None)
                     if mod_name is None or module is None:
                         continue
-                    elif mod_name.startswith(self.ignore) or mod_name.endswith('.six.moves'):
+                    elif mod_name.startswith(active.ignore) or mod_name.endswith('.six.moves'):
                         continue
                     elif not hasattr(module, "__name__") or module.__name__ in ('datetime', 'time'):
                         continue
                     for module_attribute in dir(module):
 
-                        if module_attribute in self.fake_names:
+                        if module_attribute in active.fake_names:
                             continue
                         try:
                             attribute_value = getattr(module, module_attribute)
@@ -887,7 +930,7 @@ class _freeze_time:
                             # For certain libraries, this can result in ImportError(_winreg) or AttributeError (celery)
                             continue
 
-                        real = self.reals.get(id(attribute_value))
+                        real = active.reals.get(id(attribute_value))
                         if real:
                             setattr(module, module_attribute, real)
 
@@ -934,12 +977,41 @@ class _freeze_time:
             result = func(*args, **kwargs)
         return result
 
+    def decorate_async_generator_function(self, func: "Callable[P, AsyncGenerator[T, Any]]") -> "Callable[P, AsyncGenerator[T, Any]]":
+
+        @functools.wraps(func)
+        async def wrapper(*args: "P.args", **kwargs: "P.kwargs") -> AsyncGenerator[T, Any]:
+            time_factory = self._start_factory()
+            guard = _FactoryGuard(self, time_factory)
+            try:
+                agen = self._call_with_time_factory(time_factory, func=func, args=args, kwargs=kwargs)
+                try:
+                    value: T = await _UntrackedAnext(agen)
+                    while True:
+                        try:
+                            sent = yield value
+                        except BaseException as exc:
+                            value = await agen.athrow(exc)
+                        else:
+                            value = await agen.asend(sent)
+                except StopAsyncIteration:
+                    return
+                finally:
+                    await agen.aclose()
+            finally:
+                guard.stop()
+
+        return wrapper
+
     def decorate_generator_function(self, func: "Callable[P, Iterator[T]]") -> "Callable[P, Iterator[T]]":
 
         @functools.wraps(func)
         def wrapper(*args: "P.args", **kwargs: "P.kwargs") -> Iterator[T]:
-            with self as time_factory:
+            time_factory = self._start_factory()
+            try:
                 yield from self._call_with_time_factory(time_factory, func=func, args=args, kwargs=kwargs)
+            finally:
+                self._stop_factory(time_factory)
 
         return wrapper
 
@@ -947,10 +1019,72 @@ class _freeze_time:
 
         @functools.wraps(func)
         def wrapper(*args: "P.args", **kwargs: "P.kwargs") -> T:
-            with self as time_factory:
+            time_factory = self._start_factory()
+            try:
                 return self._call_with_time_factory(time_factory, func=func, args=args, kwargs=kwargs)
+            finally:
+                self._stop_factory(time_factory)
 
         return wrapper
+
+
+class _FactoryGuard:
+    """Ensures a started factory is released even if an async generator frame
+    is discarded without running its finally block (e.g. after a failed aclose)."""
+
+    def __init__(
+        self,
+        freezer: "_freeze_time",
+        factory: Union[StepTickTimeFactory, TickingDateTimeFactory, FrozenDateTimeFactory],
+    ) -> None:
+        self._freezer = freezer
+        self._factory = factory
+        self._stopped = False
+
+    def stop(self) -> None:
+        if not self._stopped:
+            self._stopped = True
+            self._freezer._stop_factory(self._factory)
+
+    def __del__(self) -> None:
+        self.stop()
+
+
+class _UntrackedAnext(Generic[T]):
+    """Await the first step of an async generator without registering it with
+    the active event loop's firstiter hook, since the outer wrapper owns its
+    lifecycle and closes it under frozen time."""
+
+    def __init__(self, agen: AsyncGenerator[T, Any]) -> None:
+        self._agen = agen
+
+    def __await__(self) -> Generator[Any, Any, T]:
+        prev_firstiter = sys.get_asyncgen_hooks().firstiter
+
+        def _filtered_firstiter(gen: Any) -> None:
+            if gen is not self._agen and prev_firstiter is not None:
+                prev_firstiter(gen)
+
+        sys.set_asyncgen_hooks(firstiter=_filtered_firstiter)
+        try:
+            try:
+                coro: Any = self._agen.__anext__().__await__()
+                step = coro.send(None)
+            finally:
+                sys.set_asyncgen_hooks(firstiter=prev_firstiter)
+        except StopIteration as stop:
+            return cast(T, stop.value)
+
+        try:
+            while True:
+                try:
+                    sent = yield step
+                except BaseException as exc:
+                    step = coro.throw(exc)
+                else:
+                    step = coro.send(sent)
+        except StopIteration as stop:
+            return cast(T, stop.value)
 
 
 def freeze_time(time_to_freeze: Optional[_Freezable]=None, tz_offset: Union[int, datetime.timedelta]=0, ignore: Optional[List[str]]=None, tick: bool=False, as_arg: bool=False, as_kwarg: str='',
