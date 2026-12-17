@@ -272,6 +272,26 @@ Here is a succinct API documentation with all options listed:
 
     _freeze_time.__exit__(*args: Any) -> None
 
+Checking for an active freeze
+-----------------------------
+
+Use :code:`freezegun.is_time_frozen()` to check whether at least one FreezeGun
+context is active, without relying on internal state.
+
+.. code-block:: python
+
+    from freezegun import freeze_time, is_time_frozen
+
+    assert not is_time_frozen()
+    with freeze_time("2020-01-01"):
+        assert is_time_frozen()
+    assert not is_time_frozen()
+
+The result describes the process-wide FreezeGun state, not whether a particular
+clock or module sees frozen time. It is also true in a context with
+:code:`tick`, :code:`auto_tick_seconds` or :code:`real_asyncio` enabled.
+
+
 Default arguments
 ~~~~~~~~~~~~~~~~~
 
