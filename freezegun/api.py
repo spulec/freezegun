@@ -953,6 +953,11 @@ class _freeze_time:
         return wrapper
 
 
+def is_time_frozen() -> bool:
+    """Check whether at least one FreezeGun context is active."""
+    return bool(freeze_factories)
+
+
 def freeze_time(time_to_freeze: Optional[_Freezable]=None, tz_offset: Union[int, datetime.timedelta]=0, ignore: Optional[List[str]]=None, tick: bool=False, as_arg: bool=False, as_kwarg: str='',
                 auto_tick_seconds: float=0, real_asyncio: bool=False) -> _freeze_time:
     """
