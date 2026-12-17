@@ -258,10 +258,6 @@ Here is a succinct API documentation with all options listed:
 
     _freeze_time.stop() -> None
 
-    _freeze_time.move_to(target_datetime: _Freezable) -> None
-
-    _freeze_time.tick(delta: Union[datetime.timedelta, float]=datetime.timedelta(seconds=1)) -> datetime.datetime
-
     _freeze_time.decorate_class(klass: Type[T2]) -> Type[T2]
 
     _freeze_time.decorate_coroutine(coroutine: Callable[P, Awaitable[T]]) -> Callable[P, Awaitable[T]]
@@ -271,6 +267,13 @@ Here is a succinct API documentation with all options listed:
     _freeze_time.__enter__() -> Union[StepTickTimeFactory, TickingDateTimeFactory, FrozenDateTimeFactory]
 
     _freeze_time.__exit__(*args: Any) -> None
+
+Use ``tick()`` and ``move_to()`` on the time factory returned by ``start()``
+or bound by ``with freeze_time(...) as frozen_time``. ``tick(delta)`` advances
+the clock by a number of seconds or a ``datetime.timedelta``. Calling ``tick()``
+without an argument advances by one second, or by ``auto_tick_seconds`` when
+automatic ticking is enabled. ``move_to(target_datetime)`` changes the frozen
+clock to the supplied date or time.
 
 Default arguments
 ~~~~~~~~~~~~~~~~~
