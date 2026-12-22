@@ -70,8 +70,10 @@ def test_datetime_timezone_real() -> None:
 
 @freeze_time("2012-01-14 2:00:00", tz_offset=-4)
 def test_datetime_timezone_real_with_offset() -> None:
+    # tz_offset shifts naive now() only, so now(tz) matches the no-offset case
+    assert datetime.datetime.now() == datetime.datetime(2012, 1, 13, 22, 0, 0)
     now = datetime.datetime.now(tz=GMT5())
-    assert now == datetime.datetime(2012, 1, 14, 3, tzinfo=GMT5())
+    assert now == datetime.datetime(2012, 1, 14, 7, tzinfo=GMT5())
     assert now.utcoffset() == timedelta(0, 60 * 60 * 5)
 
 

@@ -812,6 +812,16 @@ def test_timestamp_with_tzoffset() -> None:
         assert utcnow == datetime.datetime.utcfromtimestamp(time.time())
         assert utcnow == datetime.datetime.utcnow()
 
+def test_tz_offset_with_now_in_timezone() -> None:
+    # tz_offset shifts naive now() only; now(tz) must keep the frozen instant
+    with freeze_time("2025-11-03 03:00:00", tz_offset=11):
+        assert datetime.datetime.now() == datetime.datetime(2025, 11, 3, 14, 0, 0)
+        assert datetime.datetime.now(datetime.timezone.utc) == datetime.datetime(2025, 11, 3, 3, 0, 0, tzinfo=datetime.timezone.utc)
+        plus_two = datetime.timezone(datetime.timedelta(hours=2))
+        assert datetime.datetime.now(plus_two) == datetime.datetime(2025, 11, 3, 5, 0, 0, tzinfo=plus_two)
+        assert datetime.datetime.now(datetime.timezone.utc).timestamp() == time.time()
+
+
 @pytest.mark.skip("timezone handling is currently incorrect")
 def test_datetime_in_timezone(monkeypatch: pytest.MonkeyPatch) -> None:
     """
