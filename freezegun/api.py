@@ -511,12 +511,12 @@ class TickingDateTimeFactory:
 
     def tick(self, delta: Union[datetime.timedelta, float]=datetime.timedelta(seconds=1)) -> datetime.datetime:
         if isinstance(delta, numbers.Integral):
-            self.move_to(self.time_to_freeze + datetime.timedelta(seconds=int(delta)))
+            delta = datetime.timedelta(seconds=int(delta))
         elif isinstance(delta, numbers.Real):
-            self.move_to(self.time_to_freeze + datetime.timedelta(seconds=float(delta)))
-        else:
-            self.move_to(self.time_to_freeze + delta)  # type: ignore
-        return self.time_to_freeze
+            delta = datetime.timedelta(seconds=float(delta))
+        # Keep the original start so a manual tick also retains elapsed wall time.
+        self.time_to_freeze += delta  # type: ignore
+        return self()
 
     def move_to(self, target_datetime: _Freezable) -> None:
         """Moves frozen date to the given ``target_datetime``"""

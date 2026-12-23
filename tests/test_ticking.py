@@ -1,11 +1,13 @@
 import datetime
 import sys
 import time
+from typing import Union
 
 from unittest import mock
 import pytest
 
 from freezegun import freeze_time
+from freezegun.api import TickingDateTimeFactory
 from tests import utils
 
 @utils.cpython_only
@@ -77,6 +79,19 @@ def test_ticking_tick() -> None:
         assert datetime.datetime.now().replace(
             second=0, microsecond=0
         ) == datetime.datetime(2012, 1, 15, 0, 3, 0)
+
+
+@pytest.mark.parametrize("delta", [1, 1.0, datetime.timedelta(seconds=1)])
+def test_manual_tick_preserves_elapsed_time(delta: Union[float, datetime.timedelta]) -> None:
+    start = datetime.datetime(2020, 1, 1)
+    frozen = datetime.datetime(2012, 1, 14)
+    clock = TickingDateTimeFactory(frozen, start)
+
+    with mock.patch("freezegun.api.real_datetime") as real_datetime:
+        real_datetime.now.return_value = start + datetime.timedelta(seconds=5)
+        assert clock.tick(delta) == frozen + datetime.timedelta(seconds=6)
+        real_datetime.now.return_value += datetime.timedelta(seconds=1)
+        assert clock() == frozen + datetime.timedelta(seconds=7)
 
 
 @utils.cpython_only
