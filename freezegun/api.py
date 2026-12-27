@@ -16,7 +16,7 @@ import types
 import numbers
 import inspect
 from typing import TYPE_CHECKING, overload
-from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional, Set, Type, TypeVar, Tuple, Union
+from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional, Set, Type, TypeVar, Tuple, Union, cast
 
 from dateutil import parser
 from dateutil.tz import tzlocal
@@ -73,6 +73,37 @@ freeze_factories: List[Union["StepTickTimeFactory", "TickingDateTimeFactory", "F
 tz_offsets: List[datetime.timedelta] = []
 ignore_lists: List[Tuple[str, ...]] = []
 tick_flags: List[bool] = []
+
+
+class _ElapsedClock:
+    """A clock independent of the frozen wall date."""
+
+    def __init__(self) -> None:
+        self.enabled = False
+        self.elapsed_ns = 0
+        self.running_since: Optional[int] = None
+
+    def read(self) -> int:
+        if self.running_since is None:
+            return self.elapsed_ns
+        return self.elapsed_ns + real_monotonic_ns() - self.running_since
+
+    def set_running(self, running: bool) -> None:
+        now = real_monotonic_ns()
+        if self.running_since is not None:
+            self.elapsed_ns += now - self.running_since
+        self.running_since = now if running else None
+
+
+_elapsed_clock = _ElapsedClock()
+
+
+def _advance_elapsed_clock(
+    factory: Union["FrozenDateTimeFactory", "TickingDateTimeFactory", "StepTickTimeFactory"],
+    delta: datetime.timedelta,
+) -> None:
+    if _elapsed_clock.enabled and freeze_factories[-1] is factory:
+        _elapsed_clock.elapsed_ns += max(0, delta // datetime.timedelta(microseconds=1)) * 1000
 
 try:
     # noinspection PyUnresolvedReferences
@@ -217,6 +248,8 @@ def fake_gmtime(t: Optional[float]=None) -> time.struct_time:
 
 def _get_fake_monotonic() -> float:
     # For monotonic timers like .monotonic(), .perf_counter(), etc
+    if _elapsed_clock.enabled:
+        return _get_fake_monotonic_ns() / 1e9
     current_time = get_current_time()
     return (
         calendar.timegm(current_time.timetuple()) +
@@ -226,6 +259,12 @@ def _get_fake_monotonic() -> float:
 
 def _get_fake_monotonic_ns() -> int:
     # For monotonic timers like .monotonic(), .perf_counter(), etc
+    if _elapsed_clock.enabled:
+        value = _elapsed_clock.read()
+        # An auto-tick reading advances both clocks exactly once.
+        if isinstance(freeze_factories[-1], StepTickTimeFactory):
+            get_current_time()
+        return value
     current_time = get_current_time()
     return (
         calendar.timegm(current_time.timetuple()) * 1000000 +
@@ -478,17 +517,35 @@ def _parse_time_to_freeze(time_to_freeze_str: Optional[_Freezable]) -> datetime.
     """Parses all the possible inputs for freeze_time
     :returns: a naive ``datetime.datetime`` object
     """
+    # Parsing a date is clock setup, not a clock read. In elapsed mode,
+    # do not spend an auto-tick just to establish a default calendar date.
+    factory = freeze_factories[-1] if _elapsed_clock.enabled else None
+    auto_now = (
+        factory.time_to_freeze + tz_offsets[-1]
+        if isinstance(factory, StepTickTimeFactory)
+        else None
+    )
     if time_to_freeze_str is None:
-        time_to_freeze_str = datetime.datetime.now(datetime.timezone.utc)
+        time_to_freeze_str = (
+            auto_now.replace(tzinfo=datetime.timezone.utc)
+            if auto_now is not None
+            else datetime.datetime.now(datetime.timezone.utc)
+        )
 
     if isinstance(time_to_freeze_str, datetime.datetime):
         time_to_freeze = time_to_freeze_str
     elif isinstance(time_to_freeze_str, datetime.date):
         time_to_freeze = datetime.datetime.combine(time_to_freeze_str, datetime.time())
     elif isinstance(time_to_freeze_str, datetime.timedelta):
-        time_to_freeze = datetime.datetime.now(datetime.timezone.utc) + time_to_freeze_str
+        now = (
+            auto_now.replace(tzinfo=datetime.timezone.utc)
+            if auto_now is not None
+            else datetime.datetime.now(datetime.timezone.utc)
+        )
+        time_to_freeze = now + time_to_freeze_str
     else:
-        time_to_freeze = parser.parse(time_to_freeze_str)  # type: ignore
+        default = auto_now.replace(hour=0, minute=0, second=0, microsecond=0) if auto_now is not None else None
+        time_to_freeze = parser.parse(time_to_freeze_str, default=default)  # type: ignore
 
     return convert_to_timezone_naive(time_to_freeze)
 
@@ -498,6 +555,15 @@ def _parse_tz_offset(tz_offset: Union[datetime.timedelta, float]) -> datetime.ti
         return tz_offset
     else:
         return datetime.timedelta(hours=tz_offset)
+
+
+def _as_timedelta(delta: Union[datetime.timedelta, float]) -> datetime.timedelta:
+    if isinstance(delta, numbers.Integral):
+        return datetime.timedelta(seconds=int(delta))
+    if isinstance(delta, numbers.Real):
+        return datetime.timedelta(seconds=float(delta))
+    # The runtime Real check above handles floats, but mypy does not model that ABC.
+    return cast(datetime.timedelta, delta)
 
 
 class TickingDateTimeFactory:
@@ -510,12 +576,9 @@ class TickingDateTimeFactory:
         return self.time_to_freeze + (real_datetime.now() - self.start)
 
     def tick(self, delta: Union[datetime.timedelta, float]=datetime.timedelta(seconds=1)) -> datetime.datetime:
-        if isinstance(delta, numbers.Integral):
-            self.move_to(self.time_to_freeze + datetime.timedelta(seconds=int(delta)))
-        elif isinstance(delta, numbers.Real):
-            self.move_to(self.time_to_freeze + datetime.timedelta(seconds=float(delta)))
-        else:
-            self.move_to(self.time_to_freeze + delta)  # type: ignore
+        delta = _as_timedelta(delta)
+        self.move_to(self.time_to_freeze + delta)
+        _advance_elapsed_clock(self, delta)
         return self.time_to_freeze
 
     def move_to(self, target_datetime: _Freezable) -> None:
@@ -533,19 +596,14 @@ class FrozenDateTimeFactory:
         return self.time_to_freeze
 
     def tick(self, delta: Union[datetime.timedelta, float]=datetime.timedelta(seconds=1)) -> datetime.datetime:
-        if isinstance(delta, numbers.Integral):
-            self.move_to(self.time_to_freeze + datetime.timedelta(seconds=int(delta)))
-        elif isinstance(delta, numbers.Real):
-            self.move_to(self.time_to_freeze + datetime.timedelta(seconds=float(delta)))
-        else:
-            self.time_to_freeze += delta  # type: ignore
+        delta = _as_timedelta(delta)
+        self.time_to_freeze += delta
+        _advance_elapsed_clock(self, delta)
         return self.time_to_freeze
 
     def move_to(self, target_datetime: _Freezable) -> None:
         """Moves frozen date to the given ``target_datetime``"""
-        target_datetime = _parse_time_to_freeze(target_datetime)
-        delta = target_datetime - self.time_to_freeze
-        self.tick(delta=delta)
+        self.time_to_freeze = _parse_time_to_freeze(target_datetime)
 
 
 class StepTickTimeFactory:
@@ -560,13 +618,9 @@ class StepTickTimeFactory:
         return return_time
 
     def tick(self, delta: Union[datetime.timedelta, float, None]=None) -> datetime.datetime:
-        if not delta:
-            delta = datetime.timedelta(seconds=self.step_width)
-        elif isinstance(delta, numbers.Integral):
-            delta = datetime.timedelta(seconds=int(delta))
-        elif isinstance(delta, numbers.Real):
-            delta = datetime.timedelta(seconds=float(delta))
-        self.time_to_freeze += delta  # type: ignore
+        increment = _as_timedelta(delta) if delta else datetime.timedelta(seconds=self.step_width)
+        self.time_to_freeze += increment
+        _advance_elapsed_clock(self, increment)
         return self.time_to_freeze
 
     def update_step_width(self, step_width: float) -> None:
@@ -575,8 +629,11 @@ class StepTickTimeFactory:
     def move_to(self, target_datetime: _Freezable) -> None:
         """Moves frozen date to the given ``target_datetime``"""
         target_datetime = _parse_time_to_freeze(target_datetime)
-        delta = target_datetime - self.time_to_freeze
-        self.tick(delta=delta)
+        if _elapsed_clock.enabled and freeze_factories[-1] is self:
+            self.time_to_freeze = target_datetime
+        else:
+            delta = target_datetime - self.time_to_freeze
+            self.tick(delta=delta)
 
 
 class _freeze_time:
@@ -620,6 +677,8 @@ class _freeze_time:
         as_kwarg: str,
         auto_tick_seconds: float,
         real_asyncio: Optional[bool],
+        *,
+        monotonic: bool = False,
     ):
         self.time_to_freeze = _parse_time_to_freeze(time_to_freeze_str)
         self.tz_offset = _parse_tz_offset(tz_offset)
@@ -631,6 +690,7 @@ class _freeze_time:
         self.as_arg = as_arg
         self.as_kwarg = as_kwarg
         self.real_asyncio = real_asyncio
+        self.monotonic = monotonic
 
     # mypy objects to this because Type is Callable, but Pytype needs it because
     # (unlike mypy's) its inference does not assume class decorators always leave
@@ -750,7 +810,13 @@ class _freeze_time:
             freeze_factory = FrozenDateTimeFactory(self.time_to_freeze)
 
         is_already_started = len(freeze_factories) > 0
+        if is_already_started and self.monotonic and not _elapsed_clock.enabled:
+            raise ValueError("monotonic=True must be set on the outermost freeze_time")
+        if not is_already_started:
+            _elapsed_clock.enabled = self.monotonic
         freeze_factories.append(freeze_factory)
+        if _elapsed_clock.enabled:
+            _elapsed_clock.set_running(isinstance(freeze_factory, TickingDateTimeFactory))
         tz_offsets.append(self.tz_offset)
         ignore_lists.append(self.ignore)
         tick_flags.append(self.tick)
@@ -855,6 +921,12 @@ class _freeze_time:
         tick_flags.pop()
         tz_offsets.pop()
 
+        if _elapsed_clock.enabled:
+            _elapsed_clock.set_running(
+                bool(freeze_factories) and isinstance(freeze_factories[-1], TickingDateTimeFactory)
+            )
+            _elapsed_clock.enabled = bool(freeze_factories)
+
         if not freeze_factories:
             datetime.datetime = real_datetime  # type: ignore[misc]
             datetime.date = real_date  # type: ignore[misc]
@@ -954,7 +1026,7 @@ class _freeze_time:
 
 
 def freeze_time(time_to_freeze: Optional[_Freezable]=None, tz_offset: Union[int, datetime.timedelta]=0, ignore: Optional[List[str]]=None, tick: bool=False, as_arg: bool=False, as_kwarg: str='',
-                auto_tick_seconds: float=0, real_asyncio: bool=False) -> _freeze_time:
+                auto_tick_seconds: float=0, real_asyncio: bool=False, *, monotonic: bool=False) -> _freeze_time:
     """
     Freezes time for testing purposes.
 
@@ -971,6 +1043,7 @@ def freeze_time(time_to_freeze: Optional[_Freezable]=None, tz_offset: Union[int,
         as_kwarg (str): The name of the keyword argument to pass the frozen time to the decorated function.
         auto_tick_seconds (float): The number of seconds to auto-tick the frozen time.
         real_asyncio (bool): Whether to allow asyncio event loops to see real monotonic time.
+        monotonic (bool): Use a separate nondecreasing elapsed clock while frozen.
 
     Returns:
         _freeze_time: An instance of the _freeze_time class.
@@ -989,14 +1062,14 @@ def freeze_time(time_to_freeze: Optional[_Freezable]=None, tz_offset: Union[int,
         raise SystemError('Calling freeze_time with tick=True is only compatible with CPython')
 
     if isinstance(time_to_freeze, types.FunctionType):
-        return freeze_time(time_to_freeze(), tz_offset, ignore, tick, as_arg, as_kwarg, auto_tick_seconds, real_asyncio=real_asyncio)
+        return freeze_time(time_to_freeze(), tz_offset, ignore, tick, as_arg, as_kwarg, auto_tick_seconds, real_asyncio=real_asyncio, monotonic=monotonic)
 
     if isinstance(time_to_freeze, types.GeneratorType):
-        return freeze_time(next(time_to_freeze), tz_offset, ignore, tick, as_arg, as_kwarg, auto_tick_seconds, real_asyncio=real_asyncio)
+        return freeze_time(next(time_to_freeze), tz_offset, ignore, tick, as_arg, as_kwarg, auto_tick_seconds, real_asyncio=real_asyncio, monotonic=monotonic)
 
     if MayaDT is not None and isinstance(time_to_freeze, MayaDT):
         return freeze_time(time_to_freeze.datetime(), tz_offset, ignore,
-                           tick, as_arg, as_kwarg, auto_tick_seconds, real_asyncio=real_asyncio)
+                           tick, as_arg, as_kwarg, auto_tick_seconds, real_asyncio=real_asyncio, monotonic=monotonic)
 
     if ignore is None:
         ignore = []
@@ -1013,6 +1086,7 @@ def freeze_time(time_to_freeze: Optional[_Freezable]=None, tz_offset: Union[int,
         as_kwarg=as_kwarg,
         auto_tick_seconds=auto_tick_seconds,
         real_asyncio=real_asyncio,
+        monotonic=monotonic,
     )
 
 
