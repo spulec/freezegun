@@ -243,6 +243,34 @@ FreezeGun has an additional ``real_asyncio`` parameter which allows asyncio even
         await asyncio.sleep(1)
         assert datetime.datetime.now() == datetime.datetime(2012, 1, 14)
 
+``monotonic=True`` parameter
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Pass ``monotonic=True`` to the outermost ``freeze_time`` to test timers separately
+from the wall clock. `move_to()` changes only the wall time, and a negative
+``tick()`` moves only the wall clock backward. Positive manual and automatic
+ticks advance the elapsed clock when applied to the active (innermost) freeze.
+A manual tick on a suspended outer freeze changes its wall time, not the
+shared elapsed clock. The elapsed clock also advances in real time while the
+active freeze uses ``tick=True``.
+
+.. code-block:: python
+
+    from freezegun import freeze_time
+    import time
+
+    with freeze_time("2026-12-27", monotonic=True) as clock:
+        start = time.monotonic()
+        clock.tick(3)
+        clock.move_to("2026-12-26")
+        clock.tick(2)
+        assert time.monotonic() - start == 5
+
+Nested freezes inherit this setting and share elapsed time. Separate opt-in
+freezes in the same process also share it. The absolute value is unspecified.
+Do not compare values from the fake clock to real or default-mode values.
+The default remains the existing wall-clock-based behavior.
+
 API Documentation
 ~~~~~~~~~~~~~~~~~
 
@@ -250,9 +278,9 @@ Here is a succinct API documentation with all options listed:
 
 .. code-block:: python
 
-    freeze_time(time_to_freeze: Optional[_Freezable]=None, tz_offset: Union[int, datetime.timedelta]=0, ignore: Optional[List[str]]=None, tick: bool=False, as_arg: bool=False, as_kwarg: str='', auto_tick_seconds: float=0, real_asyncio: bool=False) -> _freeze_time
+    freeze_time(time_to_freeze: Optional[_Freezable]=None, tz_offset: Union[int, datetime.timedelta]=0, ignore: Optional[List[str]]=None, tick: bool=False, as_arg: bool=False, as_kwarg: str='', auto_tick_seconds: float=0, real_asyncio: bool=False, *, monotonic: bool=False) -> _freeze_time
 
-    _freeze_time(time_to_freeze_str: Optional[_Freezable], tz_offset: Union[int, datetime.timedelta], ignore: List[str], tick: bool, as_arg: bool, as_kwarg: str, auto_tick_seconds: float, real_asyncio: Optional[bool])
+    _freeze_time(time_to_freeze_str: Optional[_Freezable], tz_offset: Union[int, datetime.timedelta], ignore: List[str], tick: bool, as_arg: bool, as_kwarg: str, auto_tick_seconds: float, real_asyncio: Optional[bool], *, monotonic: bool=False)
 
     _freeze_time.start() -> Union[StepTickTimeFactory, TickingDateTimeFactory, FrozenDateTimeFactory]
 
