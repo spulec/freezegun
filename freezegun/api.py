@@ -16,7 +16,7 @@ import types
 import numbers
 import inspect
 from typing import TYPE_CHECKING, overload
-from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional, Set, Type, TypeVar, Tuple, Union
+from typing import Any, Awaitable, Callable, Dict, Generator, Iterator, List, Optional, Set, Type, TypeVar, Tuple, Union
 
 from dateutil import parser
 from dateutil.tz import tzlocal
@@ -934,12 +934,12 @@ class _freeze_time:
             result = func(*args, **kwargs)
         return result
 
-    def decorate_generator_function(self, func: "Callable[P, Iterator[T]]") -> "Callable[P, Iterator[T]]":
+    def decorate_generator_function(self, func: "Callable[P, Generator[T, Any, T2]]") -> "Callable[P, Generator[T, Any, T2]]":
 
         @functools.wraps(func)
-        def wrapper(*args: "P.args", **kwargs: "P.kwargs") -> Iterator[T]:
+        def wrapper(*args: "P.args", **kwargs: "P.kwargs") -> Generator[T, Any, T2]:
             with self as time_factory:
-                yield from self._call_with_time_factory(time_factory, func=func, args=args, kwargs=kwargs)
+                return (yield from self._call_with_time_factory(time_factory, func=func, args=args, kwargs=kwargs))
 
         return wrapper
 
