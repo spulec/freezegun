@@ -5,7 +5,7 @@ import fractions
 import unittest
 import locale
 import sys
-from typing import Any, Callable
+from typing import Any, Callable, Generator
 from unittest import SkipTest
 from dateutil.tz import UTC
 
@@ -366,6 +366,19 @@ def test_lambda_object() -> None:
                                         hour=4, minute=15, second=30)
     with freeze_time(lambda: frozen_datetime):
         assert frozen_datetime == datetime.datetime.now()
+
+
+def test_decorated_generator_return_value() -> None:
+    @freeze_time("2020-01-01")
+    def dates() -> Generator[datetime.date, int, datetime.date]:
+        days = yield datetime.date.today()
+        return datetime.date.today() + datetime.timedelta(days=days)
+
+    generator = dates()
+    assert next(generator) == datetime.date(2020, 1, 1)
+    with pytest.raises(StopIteration) as exc:
+        generator.send(2)
+    assert exc.value.value == datetime.date(2020, 1, 3)
 
 
 def test_generator_object() -> None:
