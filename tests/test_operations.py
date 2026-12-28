@@ -10,6 +10,17 @@ from tests import utils
 from typing import Any, Union
 
 
+def test_context_manager_factory_types() -> None:
+    frozen: FrozenDateTimeFactory
+    ticking: TickingDateTimeFactory
+    with freeze_time() as frozen:
+        assert isinstance(frozen, FrozenDateTimeFactory)
+    with freeze_time(tick=True) as ticking:
+        assert isinstance(ticking, TickingDateTimeFactory)
+    with freeze_time(tick=True, auto_tick_seconds=1) as automatic:
+        assert isinstance(automatic, StepTickTimeFactory)
+
+
 @freeze_time("2012-01-14")
 def test_addition() -> None:
     now = datetime.datetime.now()

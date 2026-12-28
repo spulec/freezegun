@@ -15,7 +15,7 @@ import warnings
 import types
 import numbers
 import inspect
-from typing import TYPE_CHECKING, overload
+from typing import TYPE_CHECKING, Generic, Literal, cast, overload
 from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional, Set, Type, TypeVar, Tuple, Union
 
 from dateutil import parser
@@ -579,7 +579,11 @@ class StepTickTimeFactory:
         self.tick(delta=delta)
 
 
-class _freeze_time:
+_TimeFactory = Union[StepTickTimeFactory, TickingDateTimeFactory, FrozenDateTimeFactory]
+_FactoryT = TypeVar("_FactoryT", bound=_TimeFactory, covariant=True)
+
+
+class _freeze_time(Generic[_FactoryT]):
     """
     A class to freeze time for testing purposes.
 
@@ -734,16 +738,16 @@ class _freeze_time:
                         continue
         return klass
 
-    def __enter__(self) -> Union[StepTickTimeFactory, TickingDateTimeFactory, FrozenDateTimeFactory]:
+    def __enter__(self) -> _FactoryT:
         return self.start()
 
     def __exit__(self, *args: Any) -> None:
         self.stop()
 
-    def start(self) -> Union[StepTickTimeFactory, TickingDateTimeFactory, FrozenDateTimeFactory]:
+    def start(self) -> _FactoryT:
 
         if self.auto_tick_seconds:
-            freeze_factory: Union[StepTickTimeFactory, TickingDateTimeFactory, FrozenDateTimeFactory] = StepTickTimeFactory(self.time_to_freeze, self.auto_tick_seconds)
+            freeze_factory: _TimeFactory = StepTickTimeFactory(self.time_to_freeze, self.auto_tick_seconds)
         elif self.tick:
             freeze_factory = TickingDateTimeFactory(self.time_to_freeze, real_datetime.now())
         else:
@@ -756,7 +760,7 @@ class _freeze_time:
         tick_flags.append(self.tick)
 
         if is_already_started:
-            return freeze_factory
+            return cast(_FactoryT, freeze_factory)
 
         # Change the modules
         datetime.datetime = FakeDatetime  # type: ignore[misc]
@@ -847,7 +851,7 @@ class _freeze_time:
             add_change((EventLoopClass, "time", EventLoopClass.time))  # type: ignore
             EventLoopClass.time = lambda self: real_monotonic()  # type: ignore[method-assign]
 
-        return freeze_factory
+        return cast(_FactoryT, freeze_factory)
 
     def stop(self) -> None:
         freeze_factories.pop()
@@ -953,8 +957,26 @@ class _freeze_time:
         return wrapper
 
 
+@overload
+def freeze_time(time_to_freeze: Optional[_Freezable]=None, tz_offset: Union[int, datetime.timedelta]=0, ignore: Optional[List[str]]=None, tick: Literal[False]=False, as_arg: bool=False, as_kwarg: str='',
+                auto_tick_seconds: Literal[0]=0, real_asyncio: bool=False) -> _freeze_time[FrozenDateTimeFactory]:
+    ...
+
+
+@overload
+def freeze_time(time_to_freeze: Optional[_Freezable]=None, tz_offset: Union[int, datetime.timedelta]=0, ignore: Optional[List[str]]=None, *, tick: Literal[True], as_arg: bool=False, as_kwarg: str='',
+                auto_tick_seconds: Literal[0]=0, real_asyncio: bool=False) -> _freeze_time[TickingDateTimeFactory]:
+    ...
+
+
+@overload
 def freeze_time(time_to_freeze: Optional[_Freezable]=None, tz_offset: Union[int, datetime.timedelta]=0, ignore: Optional[List[str]]=None, tick: bool=False, as_arg: bool=False, as_kwarg: str='',
-                auto_tick_seconds: float=0, real_asyncio: bool=False) -> _freeze_time:
+                auto_tick_seconds: float=0, real_asyncio: bool=False) -> _freeze_time[_TimeFactory]:
+    ...
+
+
+def freeze_time(time_to_freeze: Optional[_Freezable]=None, tz_offset: Union[int, datetime.timedelta]=0, ignore: Optional[List[str]]=None, tick: bool=False, as_arg: bool=False, as_kwarg: str='',
+                auto_tick_seconds: float=0, real_asyncio: bool=False) -> _freeze_time[_TimeFactory]:
     """
     Freezes time for testing purposes.
 
