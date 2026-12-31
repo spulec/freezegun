@@ -130,6 +130,13 @@ def test_fake_strftime_function() -> None:
     assert fake_strftime_function() == '2012'
 
 
+def test_stop_does_not_add_time_clock() -> None:
+    # time.clock was removed in Python 3.8
+    with freeze_time("2012-01-14"):
+        pass
+    assert not hasattr(time, "clock")
+
+
 def test_import_after_start() -> None:
     with freeze_time('2012-01-14'):
         assert 'tests.another_module' not in sys.modules.keys()
